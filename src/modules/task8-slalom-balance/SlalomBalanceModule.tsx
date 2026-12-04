@@ -93,7 +93,12 @@ export default function SlalomBalanceModule() {
         if (!landmarks || landmarks.length < 33) {
             return;
         }
-
+        console.log('BODY VISIBILITY:', {
+            leftHip: landmarks[23]?.visibility,
+            rightHip: landmarks[24]?.visibility,
+            leftAnkle: landmarks[27]?.visibility,
+            rightAnkle: landmarks[28]?.visibility,
+        });
         const result = calculateWeightShift(landmarks);
         console.log('Pose detected:', landmarks.length, result);
 
@@ -108,18 +113,16 @@ export default function SlalomBalanceModule() {
 
         let currentDirection: MovementDirection = 'center';
 
-        if (smoothed < -0.06) {
-            currentDirection = 'left';
-        } else if (smoothed > 0.06) {
-            currentDirection = 'right';
-        }
+        if (smoothed < -0.02) currentDirection = 'left';
+        else if (smoothed > 0.02) currentDirection = 'right';
 
         directionRef.current = currentDirection;
         setDirection(currentDirection);
 
         if (gameStatusRef.current) {
-            const targetX = Math.max(12, Math.min(88, 50 + smoothed * 250));
-            penguinXRef.current += 0.2 * (targetX - penguinXRef.current);
+            const targetX = Math.max(12, Math.min(88, 50 + smoothed * 300));
+
+            penguinXRef.current += 0.45 * (targetX - penguinXRef.current);
             setPenguinX(penguinXRef.current);
 
             setAnalytics(

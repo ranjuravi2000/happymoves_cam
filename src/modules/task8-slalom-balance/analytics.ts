@@ -16,26 +16,22 @@ export interface WeightShiftResult extends WeightShiftData {
 
 /**
  * Calculate lateral weight shifting using
- * hip midpoint and ankle midpoint.
+ * the midpoint of the left and right hips.
+ *
+ * Ankle landmarks are not required because
+ * they have low visibility in the camera.
  */
 export function calculateWeightShift(
   landmarks: Landmark[]
 ): WeightShiftResult | null {
-  if (!landmarks || landmarks.length < 29) {
+  if (!landmarks || landmarks.length < 25) {
     return null;
   }
 
   const leftHip = landmarks[23];
   const rightHip = landmarks[24];
-  const leftAnkle = landmarks[27];
-  const rightAnkle = landmarks[28];
 
-  const requiredLandmarks = [
-    leftHip,
-    rightHip,
-    leftAnkle,
-    rightAnkle,
-  ];
+  const requiredLandmarks = [leftHip, rightHip];
 
   const isVisible = requiredLandmarks.every(
     (point) =>
@@ -49,19 +45,20 @@ export function calculateWeightShift(
     return null;
   }
 
-  const hipMidX =
-    (leftHip.x + rightHip.x) / 2;
+  // Calculate the midpoint between both hips.
+  const hipMidX = (leftHip.x + rightHip.x) / 2;
 
-  const ankleMidX =
-    (leftAnkle.x + rightAnkle.x) / 2;
+  // Compare hip position with camera centre.
+  const deltaX = hipMidX - 0.5;
 
-  const deltaX = hipMidX - ankleMidX;
+  // Keep the existing WeightShiftData structure.
+  const ankleMidX = 0.5;
 
   let direction: MovementDirection = 'center';
 
-  if (deltaX < -0.06) {
+  if (deltaX < -0.03) {
     direction = 'left';
-  } else if (deltaX > 0.06) {
+  } else if (deltaX > 0.03) {
     direction = 'right';
   }
 
@@ -79,7 +76,7 @@ export function calculateWeightShift(
 ========================================= */
 
 export class SlalomAnalyticsTracker {
-  private smoothingFactor = 0.2;
+  private smoothingFactor = 0.45;
   private smoothedDeltaX = 0;
   private isInitialized = false;
 
@@ -121,9 +118,9 @@ export class SlalomAnalyticsTracker {
   ): BalanceAnalytics {
     let currentDirection: MovementDirection = 'center';
 
-    if (deltaX < -0.06) {
+    if (deltaX < -0.03) {
       currentDirection = 'left';
-    } else if (deltaX > 0.06) {
+    } else if (deltaX > 0.03) {
       currentDirection = 'right';
     }
 
