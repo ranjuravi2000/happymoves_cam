@@ -12,7 +12,6 @@ import {
     MoveHorizontal,
 } from 'lucide-react';
 
-
 import {
     calculateWeightShift,
     SlalomAnalyticsTracker,
@@ -30,9 +29,11 @@ import { INITIAL_ANALYTICS } from './types';
 import './slalomBalance.css';
 
 const INITIAL_FISH: Fish[] = [
-    { id: 1, x: 25, y: 15, collected: false },
-    { id: 2, x: 75, y: -20, collected: false },
-    { id: 3, x: 50, y: -55, collected: false },
+    { id: 1, x: 20, y: 15, collected: false },
+    { id: 2, x: 75, y: -5, collected: false },
+    { id: 3, x: 45, y: -25, collected: false },
+    { id: 4, x: 85, y: -45, collected: false },
+    { id: 5, x: 15, y: -65, collected: false },
 ];
 
 const INITIAL_OBSTACLES: IceObstacle[] = [
@@ -53,6 +54,10 @@ export default function SlalomBalanceModule() {
     const penguinXRef = useRef(50);
     const scoreRef = useRef(0);
 
+    // Store the player's neutral hip position for calibration.
+    const neutralHipXRef = useRef<number | null>(null);
+    const latestHipXRef = useRef<number | null>(null);
+
     const [gameStatus, setGameStatus] = useState<
         'idle' | 'playing' | 'paused' | 'completed'
     >('idle');
@@ -71,7 +76,7 @@ export default function SlalomBalanceModule() {
         useState<BalanceAnalytics>(INITIAL_ANALYTICS);
 
     const [feedback, setFeedback] = useState(
-        'Position yourself so your hips and ankles are visible.'
+        'Position yourself so both hips are visible to the camera.'
     );
 
     const [elapsedTime, setElapsedTime] = useState(0);
@@ -79,52 +84,75 @@ export default function SlalomBalanceModule() {
     const [cameraStatus, setCameraStatus] = useState<
         'idle' | 'starting' | 'active' | 'error'
     >('idle');
+
     const [cameraError, setCameraError] = useState('');
+
     const [trackerStatus, setTrackerStatus] = useState<
         'loading' | 'active' | 'error'
     >('loading');
+
     const [trackerError, setTrackerError] = useState('');
 
     const cameraStreamRef = useRef<MediaStream | null>(null);
     const poseLandmarkerRef = useRef<PoseLandmarker | null>(null);
     const animationFrameRef = useRef<number | null>(null);
 
-    const handlePoseFrame = (landmarks: Parameters<typeof calculateWeightShift>[0]) => {
+    // Process pose landmarks and control penguin movement.
+    const handlePoseFrame = (
+        landmarks: Parameters<typeof calculateWeightShift>[0]
+    ) => {
         if (!landmarks || landmarks.length < 33) {
             return;
         }
-        console.log('BODY VISIBILITY:', {
-            leftHip: landmarks[23]?.visibility,
-            rightHip: landmarks[24]?.visibility,
-            leftAnkle: landmarks[27]?.visibility,
-            rightAnkle: landmarks[28]?.visibility,
-        });
+
         const result = calculateWeightShift(landmarks);
-        console.log('Pose detected:', landmarks.length, result);
 
         if (!result) {
-            setFeedback('Please keep your hips and ankles visible.');
             return;
         }
 
-        const smoothed = analyticsTrackerRef.current.smoothMovement(
-            result.deltaX
-        );
+        latestHipXRef.current = result.hipMidX;
 
+        // Compare current body position with calibrated centre.
+        const neutralX = neutralHipXRef.current ?? result.hipMidX;
+        const calibratedDeltaX = result.hipMidX - neutralX;
+
+        // Keep a small dead zone to prevent camera jitter.
+        const movementDeltaX =
+            Math.abs(calibratedDeltaX) < 0.015
+                ? 0
+                : calibratedDeltaX;
+
+        // Smooth movement only for performance analytics.
+        const smoothed =
+            analyticsTrackerRef.current.smoothMovement(movementDeltaX);
+
+        // Detect direction using actual body movement.
         let currentDirection: MovementDirection = 'center';
 
-        if (smoothed < -0.02) currentDirection = 'left';
-        else if (smoothed > 0.02) currentDirection = 'right';
+        if (movementDeltaX < -0.02) {
+            currentDirection = 'left';
+        } else if (movementDeltaX > 0.02) {
+            currentDirection = 'right';
+        }
 
         directionRef.current = currentDirection;
         setDirection(currentDirection);
 
         if (gameStatusRef.current) {
-            const targetX = Math.max(12, Math.min(88, 50 + smoothed * 300));
+            // Calculate penguin position directly from body movement.
+            const targetX = Math.max(
+                12,
+                Math.min(88, 50 + movementDeltaX * 300)
+            );
 
-            penguinXRef.current += 0.45 * (targetX - penguinXRef.current);
+            // Follow the detected position with minimal delay.
+            penguinXRef.current +=
+                0.9 * (targetX - penguinXRef.current);
+
             setPenguinX(penguinXRef.current);
 
+            // Keep analytics smooth.
             setAnalytics(
                 analyticsTrackerRef.current.update(
                     smoothed,
@@ -135,22 +163,28 @@ export default function SlalomBalanceModule() {
 
             setFeedback(
                 currentDirection === 'left'
-                    ? 'Great! Shifting left.'
+                    ? 'Great! Penguin moving left!'
                     : currentDirection === 'right'
-                        ? 'Great! Shifting right.'
+                        ? 'Great! Penguin moving right!'
                         : 'Keep a comfortable centred position.'
             );
         }
     };
 
+    // Initialize camera and MediaPipe pose tracking.
     const startCamera = async () => {
         try {
             if (animationFrameRef.current !== null) {
                 cancelAnimationFrame(animationFrameRef.current);
                 animationFrameRef.current = null;
             }
-            cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+
+            cameraStreamRef.current?.getTracks().forEach((track) => {
+                track.stop();
+            });
+
             cameraStreamRef.current = null;
+
             poseLandmarkerRef.current?.close();
             poseLandmarkerRef.current = null;
 
@@ -160,15 +194,22 @@ export default function SlalomBalanceModule() {
             setTrackerStatus('loading');
 
             if (!navigator.mediaDevices?.getUserMedia) {
-                throw new Error('Camera access is not supported by this browser. Use HTTPS or localhost.');
+                throw new Error(
+                    'Camera access is not supported by this browser. Use HTTPS or localhost.'
+                );
             }
 
             const stream = await navigator.mediaDevices.getUserMedia({
-                video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+                video: {
+                    facingMode: 'user',
+                    width: { ideal: 640 },
+                    height: { ideal: 480 },
+                },
                 audio: false,
             });
 
             cameraStreamRef.current = stream;
+
             const video = videoRef.current;
 
             if (!video) {
@@ -177,6 +218,7 @@ export default function SlalomBalanceModule() {
 
             video.srcObject = stream;
             await video.play();
+
             setCameraStatus('active');
 
             const vision = await FilesetResolver.forVisionTasks(
@@ -187,73 +229,108 @@ export default function SlalomBalanceModule() {
 
             try {
                 // Try GPU for faster real-time tracking.
-                landmarker = await PoseLandmarker.createFromOptions(vision, {
-                    baseOptions: {
-                        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-                        delegate: 'GPU',
-                    },
-                    runningMode: 'VIDEO',
-                    numPoses: 1,
-                });
+                landmarker = await PoseLandmarker.createFromOptions(
+                    vision,
+                    {
+                        baseOptions: {
+                            modelAssetPath:
+                                'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+                            delegate: 'GPU',
+                        },
+                        runningMode: 'VIDEO',
+                        numPoses: 1,
+                    }
+                );
             } catch {
-                // Use CPU if GPU is not supported.
-                landmarker = await PoseLandmarker.createFromOptions(vision, {
-                    baseOptions: {
-                        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-                        delegate: 'CPU',
-                    },
-                    runningMode: 'VIDEO',
-                    numPoses: 1,
-                });
+                // Fall back to CPU if GPU is unavailable.
+                landmarker = await PoseLandmarker.createFromOptions(
+                    vision,
+                    {
+                        baseOptions: {
+                            modelAssetPath:
+                                'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+                            delegate: 'CPU',
+                        },
+                        runningMode: 'VIDEO',
+                        numPoses: 1,
+                    }
+                );
             }
-            (poseLandmarkerRef.current as PoseLandmarker | null)?.close();
+
+
             poseLandmarkerRef.current = landmarker;
+
             setTrackerStatus('active');
 
             let lastVideoTime = -1;
+
             const detectFrame = () => {
                 const currentVideo = videoRef.current;
                 const currentLandmarker = poseLandmarkerRef.current;
 
-                if (!currentVideo || !currentLandmarker) return;
+                if (!currentVideo || !currentLandmarker) {
+                    return;
+                }
 
                 if (
                     currentVideo.readyState >= 2 &&
                     currentVideo.currentTime !== lastVideoTime
                 ) {
                     lastVideoTime = currentVideo.currentTime;
+
                     try {
                         const result = currentLandmarker.detectForVideo(
                             currentVideo,
                             performance.now()
                         );
+
                         const pose = result.landmarks?.[0];
+
                         if (pose) {
                             handlePoseFrame(
-                                pose as unknown as Parameters<typeof calculateWeightShift>[0]
+                                pose as unknown as Parameters<
+                                    typeof calculateWeightShift
+                                >[0]
                             );
                         }
                     } catch {
-                        setTrackerError('Pose tracking stopped. Please retry.');
+                        setTrackerError(
+                            'Pose tracking stopped. Please retry.'
+                        );
+
                         setTrackerStatus('error');
                         return;
                     }
                 }
 
-                animationFrameRef.current = requestAnimationFrame(detectFrame);
+                animationFrameRef.current =
+                    requestAnimationFrame(detectFrame);
             };
 
-            animationFrameRef.current = requestAnimationFrame(detectFrame);
+            animationFrameRef.current =
+                requestAnimationFrame(detectFrame);
+
         } catch (error) {
-            const message = error instanceof Error ? error.message : 'Unable to start the camera.';
+            const message =
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to start the camera.';
+
             if (cameraStreamRef.current) {
-                cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+                cameraStreamRef.current.getTracks().forEach((track) => {
+                    track.stop();
+                });
+
                 cameraStreamRef.current = null;
             }
+
             setCameraStatus('error');
             setCameraError(message);
+
             setTrackerStatus('error');
-            setTrackerError('Pose tracking could not be initialized.');
+            setTrackerError(
+                'Pose tracking could not be initialized.'
+            );
         }
     };
 
@@ -267,7 +344,7 @@ export default function SlalomBalanceModule() {
         gameStatusRef.current = gameStatus === 'playing';
     }, [gameStatus]);
 
-    // Start the camera and pose detector when the game screen loads.
+    // Start camera and pose detector when the game screen loads.
     useEffect(() => {
         void startCamera();
 
@@ -275,10 +352,15 @@ export default function SlalomBalanceModule() {
             if (animationFrameRef.current !== null) {
                 cancelAnimationFrame(animationFrameRef.current);
             }
-            cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
+
+            cameraStreamRef.current?.getTracks().forEach((track) => {
+                track.stop();
+            });
+
             poseLandmarkerRef.current?.close();
         };
-        // The camera should initialize only once when this component mounts.
+
+        // Camera should initialize only once when this component mounts.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
@@ -303,9 +385,7 @@ export default function SlalomBalanceModule() {
                         !item.collected &&
                         item.y > 65 &&
                         item.y < 88 &&
-                        Math.abs(
-                            item.x - penguinXRef.current
-                        ) < 12;
+                        Math.abs(item.x - penguinXRef.current) < 12;
 
                     if (isCollision) {
                         setScore((old) => old + 10);
@@ -362,9 +442,8 @@ export default function SlalomBalanceModule() {
                     (item) =>
                         item.y > 65 &&
                         item.y < 88 &&
-                        Math.abs(
-                            item.x - penguinXRef.current
-                        ) < item.width + 5
+                        Math.abs(item.x - penguinXRef.current) <
+                        item.width + 5
                 );
 
                 if (hitObstacle) {
@@ -402,7 +481,10 @@ export default function SlalomBalanceModule() {
 
     // Start or resume the game.
     const startGame = () => {
-        if (cameraStatus !== 'active' || trackerStatus !== 'active') {
+        if (
+            cameraStatus !== 'active' ||
+            trackerStatus !== 'active'
+        ) {
             void startCamera();
             return;
         }
@@ -415,29 +497,42 @@ export default function SlalomBalanceModule() {
             scoreRef.current = 0;
 
             setElapsedTime(0);
+
             setPenguinX(50);
             penguinXRef.current = 50;
 
             setFish(INITIAL_FISH);
             setObstacles(INITIAL_OBSTACLES);
 
+            // Calibrate the player's current standing position.
+            neutralHipXRef.current =
+                latestHipXRef.current ?? 0.5;
+
+            // Reset movement smoothing and analytics.
             analyticsTrackerRef.current.reset();
             setAnalytics(INITIAL_ANALYTICS);
+
+            setDirection('center');
+            directionRef.current = 'center';
         }
 
         setGameStatus('playing');
         gameStatusRef.current = true;
 
         setFeedback(
-            'Game started! Shift your weight gently.'
+            'Game started! Shift your weight gently to move the penguin.'
         );
     };
 
     // Pause gameplay.
     const pauseGame = () => {
         gameStatusRef.current = false;
+
         setGameStatus('paused');
-        setFeedback('Game paused. Take a comfortable rest.');
+
+        setFeedback(
+            'Game paused. Take a comfortable rest.'
+        );
     };
 
     // Save session results and reset the game.
@@ -476,6 +571,7 @@ export default function SlalomBalanceModule() {
         scoreRef.current = 0;
 
         setElapsedTime(0);
+
         setPenguinX(50);
         penguinXRef.current = 50;
 
@@ -484,6 +580,10 @@ export default function SlalomBalanceModule() {
 
         setDirection('center');
         directionRef.current = 'center';
+
+        // Clear the previous calibration.
+        neutralHipXRef.current = null;
+        latestHipXRef.current = null;
 
         analyticsTrackerRef.current.reset();
         setAnalytics(INITIAL_ANALYTICS);
@@ -558,62 +658,80 @@ export default function SlalomBalanceModule() {
                         />
 
                         {/* CAMERA AND TRACKING STATUS */}
-                        {(cameraStatus === 'starting' || trackerStatus === 'loading') && (
-                            <div
-                                style={{
-                                    position: 'absolute',
-                                    inset: 0,
-                                    zIndex: 20,
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '10px',
-                                    padding: '24px',
-                                    textAlign: 'center',
-                                    color: '#fff',
-                                    background: 'rgba(10, 35, 60, 0.78)',
-                                }}
-                            >
-                                <strong>Starting camera and pose tracking...</strong>
-                                <span>Please allow camera access and stand where your full body is visible.</span>
-                            </div>
-                        )}
-
-                        {(cameraStatus === 'error' || trackerStatus === 'error') && (
-                            <div
-                                style={{
-                                    position: 'absolute',
-                                    inset: 0,
-                                    zIndex: 20,
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '12px',
-                                    padding: '24px',
-                                    textAlign: 'center',
-                                    color: '#fff',
-                                    background: 'rgba(10, 35, 60, 0.88)',
-                                }}
-                            >
-                                <strong>{cameraStatus === 'error' ? 'Camera could not start' : 'Pose tracking error'}</strong>
-                                <span>{cameraStatus === 'error' ? cameraError : trackerError}</span>
-                                <button
-                                    type="button"
-                                    onClick={() => void startCamera()}
+                        {(cameraStatus === 'starting' ||
+                            trackerStatus === 'loading') && (
+                                <div
                                     style={{
-                                        border: 0,
-                                        borderRadius: '8px',
-                                        padding: '10px 18px',
-                                        cursor: 'pointer',
-                                        fontWeight: 600,
+                                        position: 'absolute',
+                                        inset: 0,
+                                        zIndex: 20,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '10px',
+                                        padding: '24px',
+                                        textAlign: 'center',
+                                        color: '#fff',
+                                        background: 'rgba(10, 35, 60, 0.78)',
                                     }}
                                 >
-                                    Retry camera
-                                </button>
-                            </div>
-                        )}
+                                    <strong>
+                                        Starting camera and pose tracking...
+                                    </strong>
+
+                                    <span>
+                                        Please allow camera access and stand
+                                        where your hips are visible.
+                                    </span>
+                                </div>
+                            )}
+
+                        {(cameraStatus === 'error' ||
+                            trackerStatus === 'error') && (
+                                <div
+                                    style={{
+                                        position: 'absolute',
+                                        inset: 0,
+                                        zIndex: 20,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '12px',
+                                        padding: '24px',
+                                        textAlign: 'center',
+                                        color: '#fff',
+                                        background: 'rgba(10, 35, 60, 0.88)',
+                                    }}
+                                >
+                                    <strong>
+                                        {cameraStatus === 'error'
+                                            ? 'Camera could not start'
+                                            : 'Pose tracking error'}
+                                    </strong>
+
+                                    <span>
+                                        {cameraStatus === 'error'
+                                            ? cameraError
+                                            : trackerError}
+                                    </span>
+
+                                    <button
+                                        type="button"
+                                        onClick={() => void startCamera()}
+                                        style={{
+                                            border: 0,
+                                            borderRadius: '8px',
+                                            padding: '10px 18px',
+                                            cursor: 'pointer',
+                                            fontWeight: 600,
+                                        }}
+                                    >
+                                        Retry camera
+                                    </button>
+                                </div>
+                            )}
 
                         {/* ICE SLIDE TRACK */}
                         <div className="slalom-track">
@@ -798,7 +916,9 @@ export default function SlalomBalanceModule() {
                                 {analytics.lateralAmplitude.toFixed(3)}
                             </strong>
 
-                            <small>Normalized displacement</small>
+                            <small>
+                                Normalized displacement
+                            </small>
                         </div>
                     </div>
 
@@ -815,7 +935,9 @@ export default function SlalomBalanceModule() {
                                 {analytics.stabilityScore}%
                             </strong>
 
-                            <small>Movement smoothness estimate</small>
+                            <small>
+                                Movement smoothness estimate
+                            </small>
                         </div>
                     </div>
 
@@ -847,7 +969,9 @@ export default function SlalomBalanceModule() {
                                 {analytics.symmetryScore}%
                             </strong>
 
-                            <small>Left / Right movement balance</small>
+                            <small>
+                                Left / Right movement balance
+                            </small>
                         </div>
                     </div>
 
@@ -857,6 +981,7 @@ export default function SlalomBalanceModule() {
 
                         <div>
                             <span>Left shifts</span>
+
                             <strong>
                                 {analytics.leftShiftCount}
                             </strong>
@@ -864,6 +989,7 @@ export default function SlalomBalanceModule() {
 
                         <div>
                             <span>Right shifts</span>
+
                             <strong>
                                 {analytics.rightShiftCount}
                             </strong>

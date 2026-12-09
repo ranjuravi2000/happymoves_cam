@@ -15,11 +15,8 @@ export interface WeightShiftResult extends WeightShiftData {
 }
 
 /**
- * Calculate lateral weight shifting using
- * the midpoint of the left and right hips.
- *
- * Ankle landmarks are not required because
- * they have low visibility in the camera.
+ * Calculate horizontal body movement using
+ * shoulders and hips together.
  */
 export function calculateWeightShift(
   landmarks: Landmark[]
@@ -28,12 +25,16 @@ export function calculateWeightShift(
     return null;
   }
 
-  const leftHip = landmarks[23];
-  const rightHip = landmarks[24];
+  // Track shoulders and hips.
+  const bodyPoints = [
+    landmarks[11], // Left shoulder
+    landmarks[12], // Right shoulder
+    landmarks[23], // Left hip
+    landmarks[24], // Right hip
+  ];
 
-  const requiredLandmarks = [leftHip, rightHip];
-
-  const isVisible = requiredLandmarks.every(
+  // Keep only visible body points.
+  const visiblePoints = bodyPoints.filter(
     (point) =>
       point &&
       Number.isFinite(point.x) &&
@@ -41,18 +42,19 @@ export function calculateWeightShift(
       (point.visibility ?? 1) >= 0.4
   );
 
-  if (!isVisible) {
+  if (visiblePoints.length < 2) {
     return null;
   }
 
-  // Calculate the midpoint between both hips.
-  const hipMidX = (leftHip.x + rightHip.x) / 2;
+  // Calculate the average horizontal body position.
+  const bodyCenterX =
+    visiblePoints.reduce(
+      (total, point) => total + point.x,
+      0
+    ) / visiblePoints.length;
 
-  // Compare hip position with camera centre.
-  const deltaX = hipMidX - 0.5;
-
-  // Keep the existing WeightShiftData structure.
-  const ankleMidX = 0.5;
+  // Compare body position with camera centre.
+  const deltaX = bodyCenterX - 0.5;
 
   let direction: MovementDirection = 'center';
 
@@ -63,8 +65,8 @@ export function calculateWeightShift(
   }
 
   return {
-    hipMidX,
-    ankleMidX,
+    hipMidX: bodyCenterX,
+    ankleMidX: bodyCenterX,
     deltaX,
     direction,
     smoothedDeltaX: deltaX,
@@ -76,7 +78,7 @@ export function calculateWeightShift(
 ========================================= */
 
 export class SlalomAnalyticsTracker {
-  private smoothingFactor = 0.45;
+  private smoothingFactor = 0.8;
   private smoothedDeltaX = 0;
   private isInitialized = false;
 
